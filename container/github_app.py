@@ -1,0 +1,145 @@
+"""Host-side GitHub App sign-in for the maintainer launcher. Python 3 standard library only."""
+from http.client import HTTPException
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import build_opener, HTTPRedirectHandler, Request
+
+
+class AuthError(Exception):
+    """Safe to display. Never include API response bodies or credentials."""
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+HTTP = build_opener(NoRedirect)
+TOKEN_URL = "https://github.com/login/oauth/access_token"
+REQUIRED = {"contents": "read", "issues": "write", "pull_requests": "write"}
+ALLOWED = {**REQUIRED, "metadata": "read", "checks": "read", "actions": "read", "statuses": "read",
+           "security_events": "read", "vulnerability_alerts": "read", "secret_scanning_alerts": "read"}
+
+
+def request(url, token=None, **form):
+    headers = {"Accept": "application/json", "User-Agent": "kyverno-assistant"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    data = urlencode(form).encode() if form else None
+    try:
+        with HTTP.open(Request(url, data=data, headers=headers), timeout=20) as response:
+            result = json.load(response)
+    except HTTPError as e:
+        e.close()
+        raise AuthError(f"GitHub returned HTTP {e.code}. Check the public repository and app installation.") from None
+    if not isinstance(result, dict):
+        raise AuthError("Unexpected GitHub response.")
+    return result
+
+
+def device_login(client_id, repo_id):
+    device = request("https://github.com/login/device/code", client_id=client_id, scope="offline_access")
+    if device.get("error") or not re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", device.get("user_code", "")):
+        raise AuthError("Could not start GitHub App sign-in. Check the client ID and enable device flow.")
+    interval = max(5, device["interval"])
+    deadline = time.monotonic() + device["expires_in"]
+    print(f"Open https://github.com/login/device and enter {device['user_code']} to approve the app.", file=sys.stderr)
+    while time.monotonic() + interval < deadline:
+        time.sleep(interval)
+        if time.monotonic() >= deadline:  # The machine may have slept through the code's lifetime.
+            break
+        result = request(TOKEN_URL, client_id=client_id, device_code=device["device_code"],
+                         grant_type="urn:ietf:params:oauth:grant-type:device_code", repository_id=repo_id)
+        error = result.get("error")
+        if not error:
+            return result
+        if error == "slow_down":
+            interval = max(interval + 5, result.get("interval", 0))
+        elif error == "expired_token":
+            break
+        elif error != "authorization_pending":
+            raise AuthError("GitHub App sign-in was denied or failed. Check the app and try again.")
+    raise AuthError("The device code expired. Run the launcher again for a new code.")
+
+
+def public_repo(info, repo):
+    return (info.get("private") is False and info.get("visibility") == "public"
+            and info["full_name"].lower() == repo.lower())
+
+
+def verify_access(token, repo, repo_id):
+    # GitHub can ignore repository_id if the app or user lacks access. A public GET /repos/... would
+    # still succeed. Check both totals so a second page or another installation cannot go unnoticed.
+    result = request("https://api.github.com/user/installations", token)
+    if result.get("total_count") != 1 or len(result["installations"]) != 1:
+        raise AuthError("Expected one accessible GitHub App installation for this repository.")
+    installation = result["installations"][0]
+    if (installation["repository_selection"] != "selected" or installation.get("suspended_at")
+            or installation["account"]["login"].lower() != repo.split("/")[0].lower()):
+        raise AuthError("Install the app on the target owner with Only select repositories.")
+    permissions = installation["permissions"]
+    if not REQUIRED.items() <= permissions.items() <= ALLOWED.items():
+        raise AuthError("The app needs Contents read and only Issues and Pull requests write. See docs/setup.md.")
+    result = request(f"https://api.github.com/user/installations/{installation['id']}/repositories", token)
+    if (result.get("total_count") != 1 or len(result["repositories"]) != 1
+            or result["repositories"][0]["id"] != repo_id or not public_repo(result["repositories"][0], repo)):
+        raise AuthError(f"Expected access to only the public repository {repo}. Check the app installation.")
+    login = request("https://api.github.com/user", token)["login"]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}", login):
+        raise AuthError("Could not verify the GitHub login.")
+    return login
+
+
+def authorize(client_id, repo, runtime, reset):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", client_id) or runtime not in ("openshell", "docker"):
+        raise AuthError("Invalid GitHub App client ID or runtime.")
+    info = request("https://api.github.com/repos/" + repo)
+    if not public_repo(info, repo) or type(info["id"]) is not int or info["id"] <= 0:
+        raise AuthError("GitHub App sign-in requires a public repository.")
+    repo_id = info["id"]
+    # The refresh token never goes to the sandbox, the Docker secrets file or OpenShell. Each
+    # runtime has its own grant because rotating it invalidates the previous access token.
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    directory = config / "assistant" / "github-app"
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    cache = directory / f"{client_id}-{repo_id}-{runtime}"
+    grant = None
+    if cache.exists() and not reset:
+        grant = request(TOKEN_URL, client_id=client_id, grant_type="refresh_token", refresh_token=cache.read_text())
+        if grant.get("error") == "bad_refresh_token":
+            grant = None
+        elif grant.get("error"):
+            raise AuthError("GitHub App refresh failed. Try again or use --reset to sign in again.")
+    if grant is None:
+        grant = device_login(client_id, repo_id)
+    access = grant.get("access_token", "")
+    refresh = grant.get("refresh_token", "")
+    if (grant.get("token_type") != "bearer" or grant.get("scope") or grant.get("expires_in", 0) <= 0
+            or not re.fullmatch(r"ghu_[A-Za-z0-9_.-]+", access) or not re.fullmatch(r"ghr_[A-Za-z0-9_.-]+", refresh)):
+        raise AuthError("Expected an expiring GitHub App user token. Check the app settings.")
+    login = verify_access(access, repo, repo_id)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        rotated = Path(tmp) / "refresh"
+        rotated.touch(mode=0o600)
+        rotated.write_text(refresh)
+        rotated.replace(cache)
+    return repo_id, login, access
+
+
+if __name__ == "__main__":
+    # Only the launcher reads stdout. The device instructions go to the terminal on stderr.
+    if len(sys.argv) != 5 or sys.stdout.isatty():
+        sys.exit("Use the launcher's --github-app CLIENT_ID option.")
+    try:
+        print(*authorize(*sys.argv[1:4], reset=sys.argv[4] == "1"))
+    except AuthError as exc:
+        sys.exit(str(exc))
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        sys.exit("Could not complete GitHub App sign-in. Check connectivity, the app and the local config directory.")

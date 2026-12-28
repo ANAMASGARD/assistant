@@ -160,14 +160,40 @@ ensure_image() {
   pass "image $IMAGE"
 }
 
+ask_repo() {
+  [ -z "$REPO" ] && read -r -p "  ${REPO_ASK:-Repo to manage (owner/repo): }" REPO
+  [ -n "$REPO" ] || { fail "no repository: type owner/repo, or set ASSISTANT_REPO"; exit 1; }
+  valid_repo "$REPO" || { fail "'$REPO' is not an owner/repo name (letters, digits, dots, dashes, underscores)"; exit 1; }
+}
+
+# An explicit app sign-in must never fall back to gh, including an existing provider or push token.
+app_profile() {
+  [ "${KIND:-maintainer}" = maintainer ] || { fail "--github-app cannot be used with --profile contributor"; exit 2; }
+  [ "${PUSH:-0}" = 0 ] || { fail "--github-app cannot be combined with --push-to-fork"; exit 2; }
+  command -v python3 >/dev/null || { fail "--github-app needs python3"; exit 1; }
+  KIND=maintainer
+}
+
+acquire_github_app() {
+  repo_from_instance
+  ask_repo
+  info "Signing in with the GitHub App for $REPO..."
+  # Keep the access token in a pipe, out of argv and the terminal. Only the helper handles refresh tokens.
+  unset PAT
+  if ! read -r APP_REPO_ID LOGIN PAT < <(python3 -I "$HERE/github_app.py" "$APP_CLIENT_ID" "$REPO" "$1" "$RESET") \
+     || [ -z "$APP_REPO_ID" ] || [ -z "$LOGIN" ] || [ -z "$PAT" ]; then
+    fail "GitHub App sign-in failed"
+    exit 1
+  fi
+  pass "GitHub App verified for $REPO as $LOGIN"
+}
+
 # Ask which repo to manage and get a GitHub token, by a gh sign-in or a pasted token; check it against the repo.
 # Sets PAT, REPO and (when it can be read from the token) LOGIN. The caller says what happens to the token by defining
 # token_note_gh (printed under the gh option) and token_note_paste (printed before the paste prompt), and picks the
 # default option in TOKEN_DEFAULT (1 = gh, 2 = paste).
 acquire_github_token() {
-  [ -z "$REPO" ] && read -r -p "  ${REPO_ASK:-Repo to manage (owner/repo): }" REPO
-  [ -n "$REPO" ] || { fail "no repository: type owner/repo, or set ASSISTANT_REPO"; exit 1; }
-  valid_repo "$REPO" || { fail "'$REPO' is not an owner/repo name (letters, digits, dots, dashes, underscores)"; exit 1; }
+  ask_repo
   PAT=""
   local method="paste" choice="" code
   if command -v gh >/dev/null 2>&1; then

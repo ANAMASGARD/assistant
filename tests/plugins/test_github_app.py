@@ -1,0 +1,267 @@
+"""Offline tests of the maintainer launcher's GitHub App device flow."""
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+
+ROOT = Path(__file__).resolve().parents[2]
+LAUNCHER = ROOT / "container" / "assistant"
+REPO = {"id": 42, "full_name": "Acme/Tools", "private": False, "visibility": "public"}
+CLIENT = "Iv1.example"
+TOKEN = {"access_token": "ghu_fixture", "refresh_token": "ghr_fixture", "expires_in": 28800,
+         "token_type": "bearer", "scope": ""}
+DEVICE = {"device_code": "private-device-code", "user_code": "ABCD-EFGH", "interval": 5, "expires_in": 900}
+PERMISSIONS = {"contents": "read", "metadata": "read", "issues": "write", "pull_requests": "write"}
+
+
+class Launcher(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.secrets = self.root / "secrets.env"
+        self.old_keys = ("REPO_GITHUB_TOKEN=old\nCONTRIBUTOR_REPO_GITHUB_TOKEN=other\n"
+                         "GH_TOKEN=cli\nGITHUB_TOKEN=legacy\nGIT_PUSH_TOKEN=push\nOPENAI_API_KEY=model\n")
+        self.secrets.write_text(self.old_keys)
+        self.env = dict(HOME=tmp.name, PATH=f"{tmp.name}:/usr/bin:/bin", ASSISTANT_REPO="acme/tools",
+                        ASSISTANT_SECRETS_FILE=str(self.secrets), ASSISTANT_SKIP_PLATFORM_CHECK="1")
+        # Only the external binaries are fakes. The launchers, including the Docker secret filtering,
+        # run as shipped. Represent an existing sandbox and a pre-existing, unrelated gh credential.
+        for tool, body in {
+            "gh": 'touch "$HOME/gh-called"; exit 1',
+            "python3": 'test "$FAIL_LOGIN" != 1 || exit 1; echo "42 maintainer ghu_fixture"',
+            "docker": """
+case "$*" in
+  "container inspect -f "*kyverno.github-app*) echo "${BINDING-42-maintainer}" ;;
+  "container inspect -f "*Running*) echo true ;;
+  "exec "*ASSISTANT_REPO*) echo acme/tools ;;
+  "exec -i "*) cat > "$HOME/injected"; echo changed ;;
+esac""",
+            "openshell": """
+case "$*" in
+  "sandbox list") echo NAME; echo "assistant-app Ready" ;;
+  "sandbox provider list "*) echo "${BINDING-app-42-maintainer} assistant-repo-github" ;;
+  "provider get app-"*) test "$CREATE" != 1 ;;
+  "provider get "*) exit 1 ;;
+  "provider update "*|"provider create "*)
+    test "$REPO_GITHUB_TOKEN" = ghu_fixture || exit 1
+    echo "$*" > "$HOME/provider" ;;
+  "sandbox exec "*ASSISTANT_REPO*) echo acme/tools ;;
+  "sandbox exec "*) exit 1 ;;
+esac""",
+        }.items():
+            binary = self.root / tool
+            binary.write_text("#!/bin/sh\n" + body + "\n")
+            binary.chmod(0o700)
+
+    def launch(self, *args, **env):
+        result = subprocess.run([LAUNCHER, "--no-attach", *args], env={**self.env, **env},
+                                capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=10)
+        self.assertFalse((self.root / "gh-called").exists())
+        self.assertNotIn("ghu_fixture", result.stdout + result.stderr)
+        self.assertEqual(self.secrets.read_text(), self.old_keys)
+        return result
+
+    def test_app_is_a_maintainer_option_in_both_launchers(self):
+        for flags in ([], ["--no-openshell"]):
+            with self.subTest(flags=flags):
+                result = self.launch(*flags, "--github-app", CLIENT, "--help")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--github-app", result.stdout)
+
+    def test_rejects_incompatible_options_before_startup(self):
+        for flags in (["--profile", "contributor"], ["--push-to-fork"], ["init"], ["setup"]):
+            result = self.launch("--github-app", CLIENT, *flags)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn(flags[-1], result.stderr)
+
+    def test_relaunch_uses_the_existing_repo_without_a_prompt(self):
+        for flags in ([], ["--no-openshell"]):
+            with self.subTest(flags=flags):
+                result = self.launch(*flags, "--github-app", CLIENT, ASSISTANT_REPO="")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("verified for acme/tools", result.stdout)
+
+    def test_openshell_uses_separate_provider_and_existing_policy(self):
+        for create, operation in (("1", "create --name app-42-maintainer --type assistant-repo-github"),
+                                  ("0", "update app-42-maintainer --wait")):
+            result = self.launch("--github-app", CLIENT, CREATE=create)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((self.root / "provider").read_text().strip(),
+                             f"provider {operation} --credential REPO_GITHUB_TOKEN")
+
+    def test_docker_injects_only_the_app_token_and_model_key(self):
+        result = self.launch("--github-app", CLIENT, "--no-openshell", "--reset")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.root / "injected").read_text(), "REPO_GITHUB_TOKEN=ghu_fixture\nOPENAI_API_KEY=model\n")
+
+    def test_docker_keeps_existing_logins_separate_without_the_flag(self):
+        for profile, token in (("maintainer", "old"), ("contributor", "other")):
+            result = self.launch("--no-openshell", "--profile", profile, BINDING="")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            lines = (self.root / "injected").read_text().splitlines()
+            self.assertEqual([x for x in lines if "REPO_GITHUB_TOKEN=" in x], [f"REPO_GITHUB_TOKEN={token}"])
+
+    def test_never_falls_back_or_switches_credentials_in_place(self):
+        for flags in ([], ["--no-openshell"]):
+            for result in (self.launch(*flags, "--github-app", CLIENT, FAIL_LOGIN="1"),
+                           self.launch(*flags, "--github-app", CLIENT, BINDING="wrong"),
+                           self.launch(*flags, "--name", "assistant-app", "--profile", "maintainer")):
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse((self.root / "provider").exists())
+            self.assertFalse((self.root / "injected").exists())
+
+
+class DeviceFlow(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "container"))
+        self.addCleanup(sys.path.pop, 0)
+        import github_app
+        self.app = github_app
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.state = Path(self.directory.name)
+        self.installation = {"id": 13, "repository_selection": "selected", "permissions": PERMISSIONS.copy(),
+                             "account": {"login": "Acme"}, "suspended_at": None}
+        self.responses = {
+            "/repos/acme/tools": REPO,
+            "/login/device/code": DEVICE,
+            "/user": {"login": "maintainer"},
+            "/user/installations": {"total_count": 1, "installations": [self.installation]},
+            "/user/installations/13/repositories": {"total_count": 1, "repositories": [REPO]},
+        }
+        self.grants = [TOKEN]
+        self.requests = []
+        self.err = io.StringIO()
+        for p in (patch.dict(os.environ, XDG_CONFIG_HOME=self.directory.name),
+                  patch.object(github_app.HTTP, "open", side_effect=self.exchange),
+                  patch("sys.stderr", self.err)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def exchange(self, request, timeout):
+        url = urlsplit(request.full_url)
+        self.assertEqual(url.scheme, "https")
+        self.assertGreater(timeout, 0)
+        self.assertEqual(request.get_header("Accept"), "application/json")
+        data = parse_qs(request.data.decode()) if request.data else {}
+        self.requests.append((url.path, data))
+        if url.path.startswith("/login/"):
+            self.assertEqual(url.netloc, "github.com")
+            self.assertEqual(data["client_id"], [CLIENT])
+            self.assertNotIn("client_secret", data)
+            if url.path == "/login/device/code":
+                self.assertEqual(data["scope"], ["offline_access"])
+        else:
+            self.assertEqual(url.netloc, "api.github.com")
+            expected = None if url.path.startswith("/repos/") else "Bearer " + self.access_token
+            self.assertEqual(request.get_header("Authorization"), expected)
+        if url.path == "/login/oauth/access_token":
+            reply = self.grants.pop(0)
+            self.access_token = reply.get("access_token")
+        else:
+            reply = self.responses[url.path]
+        return io.BytesIO(json.dumps(reply).encode())
+
+    def login(self, reset=False):
+        return self.app.authorize(CLIENT, "acme/tools", "openshell", reset)
+
+    @patch("time.sleep")
+    def test_device_login_and_refresh(self, sleep):
+        self.grants = [{"error": "authorization_pending"}, {"error": "slow_down", "interval": 10}, TOKEN]
+        self.assertEqual(self.login(), (42, "maintainer", "ghu_fixture"))
+        self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5, 10])
+        self.assertIn("ABCD-EFGH", self.err.getvalue())
+        polls = [form for path, form in self.requests if path == "/login/oauth/access_token"]
+        self.assertEqual(len(polls), 3)
+        for form in polls:
+            self.assertEqual(form["repository_id"], ["42"])
+            self.assertEqual(form["device_code"], ["private-device-code"])
+        self.grants = [dict(TOKEN, access_token="ghu_second", refresh_token="ghr_second")]
+        self.requests.clear()
+        self.assertEqual(self.login(), (42, "maintainer", "ghu_second"))
+        self.assertEqual(self.requests[1][1], {"grant_type": ["refresh_token"], "client_id": [CLIENT],
+                                              "refresh_token": ["ghr_fixture"]})
+        self.assertIn("/user/installations/13/repositories", [path for path, _ in self.requests])
+        files = [p for p in self.state.rglob("*") if p.is_file()]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0].stat().st_mode & 0o777, 0o600)
+        self.assertEqual(files[0].read_text().strip(), "ghr_second")
+        for secret in ("private-device-code", "ghu_", "ghr_"):
+            self.assertNotIn(secret, self.err.getvalue())
+
+    @patch("time.sleep")
+    def test_nonpublic_target_stops_before_login(self, _):
+        self.responses["/repos/acme/tools"] = dict(REPO, private=True, visibility="private")
+        with self.assertRaises(self.app.AuthError):
+            self.login()
+        self.assertEqual(len(self.requests), 1)
+
+    @patch("time.sleep")
+    def test_refuses_broader_or_missing_installation(self, _):
+        for path, changes in [
+            ("/user/installations", {"total_count": 2}),
+            ("/user/installations", {"installations": []}),
+            ("/user/installations/13/repositories", {"total_count": 2}),
+            ("/user/installations/13/repositories", {"repositories": [dict(REPO, id=99)]}),
+            ("/user/installations/13/repositories", {"repositories": [dict(REPO, private=True)]}),
+        ]:
+            with self.subTest(changes=changes):
+                self.grants = [TOKEN]
+                with patch.dict(self.responses[path], changes), self.assertRaises(self.app.AuthError):
+                    self.login()
+                self.assertFalse(any(p.is_file() for p in self.state.rglob("*")))
+
+    @patch("time.sleep")
+    def test_rechecks_permissions_on_refresh(self, _):
+        self.login()
+        self.grants = [TOKEN]
+        self.installation["permissions"]["contents"] = "write"
+        with self.assertRaises(self.app.AuthError):
+            self.login()
+
+    @patch("time.sleep")
+    def test_each_runtime_rotates_its_own_grant(self, _):
+        self.grants = [TOKEN, dict(TOKEN, refresh_token="ghr_docker"), TOKEN, TOKEN]
+        for _ in range(2):
+            self.login()
+            self.app.authorize(CLIENT, "acme/tools", "docker", reset=False)
+        self.assertEqual([data["refresh_token"] for _, data in self.requests if "refresh_token" in data],
+                         [["ghr_fixture"], ["ghr_docker"]])
+
+    @patch("time.sleep")
+    def test_rejects_invalid_grants(self, _):
+        for changes in ({"repository_selection": "all"}, {"suspended_at": "2026-10-24"},
+                        {"permissions": dict(PERMISSIONS, administration="read")},
+                        {"permissions": dict(PERMISSIONS, issues="read")},
+                        {"permissions": dict(PERMISSIONS, members="read")},
+                        {"permissions": dict(PERMISSIONS, actions="write")}):
+            with self.subTest(changes=changes):
+                self.grants = [TOKEN]
+                with patch.dict(self.installation, changes), self.assertRaises(self.app.AuthError):
+                    self.login()
+
+    @patch("time.sleep")
+    def test_reset_and_expired_refresh_require_device_login(self, _):
+        self.login()
+        self.grants = [{"error": "bad_refresh_token"}, TOKEN, TOKEN]
+        self.login()
+        self.login(reset=True)
+        self.assertEqual([p for p, _ in self.requests].count("/login/device/code"), 3)
+
+    @patch("time.sleep")
+    def test_denial_expiry_and_wrong_token_do_not_persist(self, _):
+        for response in ({"error": "access_denied"}, {"error": "expired_token"},
+                         dict(TOKEN, access_token="gho_wrong"), dict(TOKEN, scope="repo"),
+                         dict(TOKEN, expires_in=0), dict(TOKEN, refresh_token="")):
+            with self.subTest(response=response):
+                self.grants = [response]
+                with self.assertRaises(self.app.AuthError):
+                    self.login()
+                self.assertFalse(any(p.is_file() for p in self.state.rglob("*")))

@@ -11,11 +11,11 @@ What you need, which machines work, how to create the GitHub token, and some thi
 | **A Mac with Apple Silicon**, or Linux | Tested on Apple Silicon only. See [what runs on which machine](#what-runs-on-which-machine). |
 | **[Docker Desktop](https://docs.docker.com/get-docker/) 4.60 or newer** | Must be running. Give Docker at least 4 GB of memory (Docker Desktop → Settings → Resources); an 8 GB Mac is enough. |
 | **About 20 GB of free disk** | The image is about 4.2 GB. |
-| **GitHub access** | The GitHub CLI (`gh`) signed in, or a token: [Step 1](#1-create-a-github-token). |
+| **GitHub access** | The GitHub CLI (`gh`), a [fine-grained token](#1-create-a-github-token) or a [GitHub App](#github-app-sign-in). |
 | **A model** | A GitHub Copilot account (the free plan works with a few models), or an Anthropic, OpenAI or NVIDIA API key. See [choosing a model](getting-started.md#choosing-a-model). |
 
-You do not install Hermes, Python or OpenShell yourself. If OpenShell is missing, the launcher installs it using
-OpenShell's own installer.
+The image includes Hermes and Python. If OpenShell is missing, the launcher installs it using OpenShell's own
+installer. The optional GitHub App sign-in also needs Python 3 on your machine.
 
 ### What runs on which machine
 
@@ -63,6 +63,47 @@ permission is missing return an error and the rest keep working.
 **Do not grant Contents Write, merge, or admin scopes.** Without Contents Write, GitHub itself will not let this
 token merge a pull request, which is one of the [layers that stop the assistant merging](how-it-works.md#how-it-stays-safe).
 See [`docs/architecture.md`](architecture.md) for the reasoning. Keep the token handy; you paste it when the installer asks.
+
+#### GitHub App sign-in
+
+A maintainer can use a GitHub App to label issues, comment and review pull requests on one public repository.
+The launcher uses the Python standard library and works without `gh`.
+
+1. The project owner [registers a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   with **Device Flow** and expiring user tokens enabled. Webhooks can stay off.
+   Grant **Contents** read and **Issues** and **Pull requests** read and write.
+   Metadata is read-only. For CI and alerts the app can also read Checks, Actions, Commit statuses, Code scanning
+   alerts, Dependabot alerts and Secret scanning alerts. Leave all organisation and account permissions off.
+   GitHub's MCP server can list a tool even when the app lacks permission to run it.
+2. Have the repository owner install the app with **Only select repositories** and select the one public repository.
+   Use an account with the necessary maintainer rights. The app cannot give you rights you lack.
+3. Get the app's public **Client ID** from its owner. No client secret, private key or personal token is needed.
+   Replace the example repository and client ID below. Check the app name and permissions on GitHub before approving.
+
+```bash
+export ASSISTANT_REPO=owner/repo
+assistant --github-app CLIENT_ID
+```
+
+The launcher asks GitHub for a [token restricted to the repository ID](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token).
+GitHub can ignore that parameter. The launcher checks that the token shows exactly one active installation
+with only the named public repository and the expected installation permissions. It stops if any check fails.
+Public information elsewhere on GitHub remains readable. [Merging requires Contents write](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request),
+which the launcher refuses.
+
+Use the same command each time. The app has a separate sandbox (`assistant-app`, or `assistant-app-docker` with
+`--no-openshell`). Each runtime asks you to sign in separately the first time. Use `--name` for another repository.
+The launcher skips the first-run setup that uses `gh` and refuses `--push-to-fork`, which would introduce
+another GitHub credential.
+
+Each launch [rotates the token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)
+and checks access again. The launcher keeps only the refresh token on the host in
+`${XDG_CONFIG_HOME:-~/.config}/assistant/github-app/` (mode 600). OpenShell holds the access token. Plain Docker
+receives the access token in memory. Use `--reset` with `--github-app` to sign in again.
+
+Access tokens normally last eight hours. There is no background refresh. For a long-running OpenShell sandbox,
+rerun the same command with `--no-attach` before expiry, including before an unattended digest. Reopen a running
+plain Docker chat after refreshing so it picks up the new token.
 
 ### 2. Install, sign in, pick a model
 

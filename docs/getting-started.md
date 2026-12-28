@@ -179,6 +179,7 @@ sandbox only holds a placeholder.
 |---|---|---|
 | **1. `gh` sign-in** (default) | Uses the GitHub CLI's login, or opens the browser sign-in if you are not signed in | Easiest. The token can act on every repository you can, and `gh` asks for `repo`, `read:org` and `gist`. The assistant still cannot merge |
 | **2. A pasted token** | A fine-grained personal access token, hidden as you type | When you want it limited to one repository |
+| **`--github-app CLIENT_ID`** | [Device sign-in](setup.md#github-app-sign-in) that skips the menu and uses a separate sandbox | When a maintainer has an app installed on one public repository and wants to avoid creating a token by hand |
 
 **Maintainer token** (fine-grained, scoped to the repo): Contents Read; Pull requests Read & Write; Issues Read &
 Write; Checks Read; Code scanning alerts Read; Dependabot alerts Read; Secret scanning alerts Read; Organization

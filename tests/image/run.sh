@@ -27,6 +27,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 docker run --rm "$IMAGE" tar -C /opt/kyverno -c launcher | tar -x -C "$TMP"
 check "the launcher is called assistant" test -x "$TMP/launcher/assistant"
 check "the Docker launcher is called assistant-docker" test -x "$TMP/launcher/assistant-docker"
+check "the launcher carries the GitHub App sign-in helper" test -f "$TMP/launcher/github_app.py"
 check "no launcher is left under the old name" bash -c "! test -e '$TMP/launcher/kyverno' && ! test -e '$TMP/launcher/kyverno-docker'"
 check "the launcher carries the CI adoption script and its templates" bash -c "test -x '$TMP/launcher/adopt-ci.sh' && test -f '$TMP/launcher/adopt-ci-templates/pr-management.json' && test -f '$TMP/launcher/adopt-ci-templates/workflows/pr-management.yaml'"
 check "setup is found after an option that takes a value" bash -c "'$TMP/launcher/assistant' --image some-image setup nope 2>&1 | grep -q 'owner/repo'"
