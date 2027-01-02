@@ -1,4 +1,5 @@
 """Host-side GitHub App sign-in for the maintainer launcher. Python 3 standard library only."""
+import hashlib
 from http.client import HTTPException
 import json
 import os
@@ -121,7 +122,7 @@ def save_refresh_token(cache, refresh):
         rotated.replace(cache)
 
 
-def authorize(client_id, repo, runtime, reset):
+def authorize(client_id, repo, runtime, instance, reset):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", client_id) or runtime not in ("openshell", "docker"):
         raise AuthError("Invalid GitHub App client ID or runtime.")
     info = request("https://api.github.com/repos/" + repo)
@@ -129,12 +130,13 @@ def authorize(client_id, repo, runtime, reset):
             or type(info["id"]) is not int or info["id"] <= 0):
         raise AuthError("GitHub App sign-in requires a public repository.")
     repo_id = info["id"]
-    # The refresh token never goes to the sandbox, the Docker secrets file or OpenShell. Each
-    # runtime has its own grant because rotating it invalidates the previous access token.
+    # Keep a separate host-only grant per instance. Rotating it invalidates the previous access token.
     config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     directory = config / "assistant" / "github-app"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    cache = directory / f"{client_id}-{repo_id}-{runtime}"
+    # Hash the key so user-supplied names never become paths or collide on case-insensitive filesystems.
+    key = f"{client_id}:{repo_id}:{runtime}:{instance}"
+    cache = directory / hashlib.sha256(key.encode()).hexdigest()
     grant = None
     if cache.exists() and not reset:
         grant = request(TOKEN_URL, client_id=client_id, grant_type="refresh_token", refresh_token=cache.read_text())
@@ -167,10 +169,10 @@ def authorize(client_id, repo, runtime, reset):
 
 if __name__ == "__main__":
     # Only the launcher reads stdout. The device instructions go to the terminal on stderr.
-    if len(sys.argv) != 5 or sys.stdout.isatty():
+    if len(sys.argv) != 6 or sys.stdout.isatty():
         sys.exit("Use the launcher's --github-app CLIENT_ID option.")
     try:
-        print(*authorize(*sys.argv[1:4], reset=sys.argv[4] == "1"))
+        print(*authorize(*sys.argv[1:5], reset=sys.argv[5] == "1"))
     except AuthError as exc:
         sys.exit(str(exc))
     except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):

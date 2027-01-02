@@ -35,7 +35,11 @@ class Launcher(unittest.TestCase):
         # run as shipped. Represent an existing sandbox and a pre-existing, unrelated gh credential.
         for tool, body in {
             "gh": 'touch "$HOME/gh-called"; exit 1',
-            "python3": 'test "$FAIL_LOGIN" != 1 || exit 1; echo "42 maintainer 1800000000 ghu_fixture"',
+            "python3": """
+test "$FAIL_LOGIN" != 1 || exit 1
+echo "$5 $6 $7" > "$HOME/app-args"
+echo "42 maintainer 1800000000 ghu_fixture"
+""",
             "docker": """
 case "$*" in
   "container inspect -f "*kyverno.github-app*) echo "${BINDING-Iv1.example_42-maintainer}" ;;
@@ -45,8 +49,8 @@ case "$*" in
 esac""",
             "openshell": """
 case "$*" in
-  "sandbox list") echo NAME; echo "assistant-app Ready" ;;
-  "sandbox provider list "*) echo "${BINDING-app-Iv1.example_42-maintainer} assistant-repo-github" ;;
+  "sandbox list") echo NAME; echo "${SANDBOX_NAME-assistant-app} Ready" ;;
+  "sandbox provider list "*) echo "${BINDING-app-Iv1.example_42-maintainer_$4} assistant-repo-github" ;;
   "sandbox provider attach "*assistant-slack*) test "$4 $5" = "assistant-app assistant-slack" && test "$6" = --wait ;;
   "provider get app-"*) test "$CREATE" != 1 ;;
   "provider get assistant-slack") test "$HAS_SLACK" = 1 ;;
@@ -93,12 +97,24 @@ esac""",
                 self.assertIn("verified for acme/tools", result.stdout)
 
     def test_openshell_uses_separate_provider_and_existing_policy(self):
-        for create, operation in (("1", "create --name app-Iv1.example_42-maintainer --type assistant-repo-github"),
-                                  ("0", "update app-Iv1.example_42-maintainer --wait")):
+        provider = "app-Iv1.example_42-maintainer_assistant-app"
+        for create, operation in (("1", f"create --name {provider} --type assistant-repo-github"),
+                                  ("0", f"update {provider} --wait")):
             result = self.launch("--github-app", CLIENT, CREATE=create)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((self.root / "provider").read_text().strip(),
                              f"provider {operation} --credential REPO_GITHUB_TOKEN")
+
+    def test_named_instances_use_separate_logins_and_openshell_providers(self):
+        for name in ("first", "second"):
+            for runtime, flags in (("openshell", []), ("docker", ["--no-openshell"])):
+                with self.subTest(name=name, runtime=runtime):
+                    result = self.launch(*flags, "--name", name, "--github-app", CLIENT, "--reset", SANDBOX_NAME=name)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((self.root / "app-args").read_text().strip(), f"{runtime} {name} 1")
+                    if runtime == "openshell":
+                        binding = f"app-{CLIENT}_42-maintainer_{name}"
+                        self.assertIn(f"update {binding} --wait", (self.root / "provider").read_text())
 
     def test_docker_injects_only_the_app_token_and_model_key(self):
         result = self.launch("--github-app", CLIENT, "--no-openshell", "--reset")
@@ -192,8 +208,8 @@ class DeviceFlow(unittest.TestCase):
             reply = self.responses[url.path]
         return io.BytesIO(json.dumps(reply).encode())
 
-    def login(self, reset=False):
-        return self.app.authorize(CLIENT, "acme/tools", "openshell", reset)
+    def login(self, reset=False, *, runtime="openshell", instance="assistant-app"):
+        return self.app.authorize(CLIENT, "acme/tools", runtime, instance, reset)
 
     @patch("time.time", return_value=1800000000)
     @patch("time.sleep")
@@ -329,9 +345,25 @@ class DeviceFlow(unittest.TestCase):
         self.grants = [TOKEN, dict(TOKEN, refresh_token="ghr_docker"), TOKEN, TOKEN]
         for _ in range(2):
             self.login()
-            self.app.authorize(CLIENT, "acme/tools", "docker", reset=False)
+            self.login(runtime="docker")
         self.assertEqual([data["refresh_token"] for _, data in self.requests if "refresh_token" in data],
                          [["ghr_fixture"], ["ghr_docker"]])
+
+    @patch("time.sleep")
+    def test_reset_and_refresh_are_isolated_by_instance(self, _):
+        for runtime in ("openshell", "docker"):
+            with self.subTest(runtime=runtime):
+                self.requests.clear()
+                self.grants = [dict(TOKEN, refresh_token="ghr_" + value)
+                               for value in ("first", "second", "reset", "next_first", "next_second")]
+                self.login(runtime=runtime, instance="first")
+                self.login(runtime=runtime, instance="second")
+                self.login(runtime=runtime, instance="second", reset=True)
+                self.login(runtime=runtime, instance="first")
+                self.login(runtime=runtime, instance="second")
+                self.assertEqual([p for p, _ in self.requests].count("/login/device/code"), 3)
+                self.assertEqual([d["refresh_token"] for _, d in self.requests if "refresh_token" in d],
+                                 [["ghr_first"], ["ghr_reset"]])
 
     @patch("time.sleep")
     def test_rejects_invalid_grants(self, _):

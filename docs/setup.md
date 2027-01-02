@@ -96,16 +96,16 @@ public repositories under the same owner. Keep the installation public-only and 
 Public information elsewhere on GitHub remains readable. [Merging requires Contents write](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request),
 which the launcher refuses.
 
-Use the same command each time. The app has a separate sandbox (`assistant-app`, or `assistant-app-docker` with
-`--no-openshell`). Each runtime asks you to sign in separately the first time. Use `--name` to start a
-separate sandbox for a different app, default repository or GitHub login.
+The default sandbox is `assistant-app` (`assistant-app-docker` with `--no-openshell`). Each sandbox name and
+runtime has its own sign-in, even for the same app and repository. Use a different `--name` for a different
+GitHub login, app or default repository. Reuse that name when you relaunch.
 The launcher skips the first-run setup that uses `gh` and refuses `--push-to-fork`, which would introduce
 another GitHub credential.
 
 Each launch [rotates the token](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/refreshing-user-access-tokens)
 and checks access again. The launcher keeps only the refresh token on the host in
 `${XDG_CONFIG_HOME:-~/.config}/assistant/github-app/` (mode 600). OpenShell holds the access token. Plain Docker
-receives the access token in memory. Use `--reset` with `--github-app` to sign in again.
+receives the access token in memory. Add `--reset` to your launch command to sign in again for just that sandbox.
 
 **Scheduled work requires a manual refresh.** Access normally lasts eight hours. The launcher shows the
 expiry time in UTC. There is no background refresh, so unattended jobs that span token expiry are unsupported.

@@ -181,7 +181,7 @@ acquire_github_app() {
   info "Signing in with the GitHub App for $REPO..."
   # Keep the access token in a pipe, out of argv and the terminal. Only the helper handles refresh tokens.
   unset PAT
-  if ! read -r repo_id LOGIN APP_EXPIRES_AT PAT < <(python3 -I "$HERE/github_app.py" "$APP_CLIENT_ID" "$REPO" "$1" "$RESET") \
+  if ! read -r repo_id LOGIN APP_EXPIRES_AT PAT < <(python3 -I "$HERE/github_app.py" "$APP_CLIENT_ID" "$REPO" "$1" "$INSTANCE" "$RESET") \
      || [ -z "$repo_id" ] || [ -z "$LOGIN" ] || [[ ! "$APP_EXPIRES_AT" =~ ^[0-9]+$ ]] || [ -z "$PAT" ]; then
     fail "GitHub App sign-in failed"
     exit 1
