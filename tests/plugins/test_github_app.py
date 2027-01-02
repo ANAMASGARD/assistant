@@ -35,7 +35,7 @@ class Launcher(unittest.TestCase):
         # run as shipped. Represent an existing sandbox and a pre-existing, unrelated gh credential.
         for tool, body in {
             "gh": 'touch "$HOME/gh-called"; exit 1',
-            "python3": 'test "$FAIL_LOGIN" != 1 || exit 1; echo "42 maintainer ghu_fixture"',
+            "python3": 'test "$FAIL_LOGIN" != 1 || exit 1; echo "42 maintainer 1800000000 ghu_fixture"',
             "docker": """
 case "$*" in
   "container inspect -f "*kyverno.github-app*) echo "${BINDING-42-maintainer}" ;;
@@ -47,12 +47,16 @@ esac""",
 case "$*" in
   "sandbox list") echo NAME; echo "assistant-app Ready" ;;
   "sandbox provider list "*) echo "${BINDING-app-42-maintainer} assistant-repo-github" ;;
+  "sandbox provider attach "*assistant-slack*) test "$4 $5" = "assistant-app assistant-slack" && test "$6" = --wait ;;
   "provider get app-"*) test "$CREATE" != 1 ;;
+  "provider get assistant-slack") test "$HAS_SLACK" = 1 ;;
   "provider get "*) exit 1 ;;
   "provider update "*|"provider create "*)
     test "$REPO_GITHUB_TOKEN" = ghu_fixture || exit 1
     echo "$*" > "$HOME/provider" ;;
   "sandbox exec "*ASSISTANT_REPO*) echo acme/tools ;;
+  "sandbox exec "*GITHUB_APP_EXPIRES_AT=*) echo "$*" > "$HOME/deadline" ;;
+  "sandbox exec "*SLACK_DIGEST_TIME*) echo "08:30" ;;
   "sandbox exec "*) exit 1 ;;
 esac""",
         }.items():
@@ -100,6 +104,14 @@ esac""",
         result = self.launch("--github-app", CLIENT, "--no-openshell", "--reset")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "injected").read_text(), "REPO_GITHUB_TOKEN=ghu_fixture\nOPENAI_API_KEY=model\n")
+
+    def test_openshell_updates_an_existing_digest_without_rescheduling(self):
+        result = self.launch("--github-app", CLIENT, HAS_SLACK="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        deadline = (self.root / "deadline").read_text()
+        self.assertIn("GITHUB_APP_EXPIRES_AT=1800000000", deadline)
+        self.assertNotIn("ghu_", deadline)
+        self.assertIn("Relaunch with --no-attach before the digest", result.stdout)
 
     def test_docker_keeps_existing_logins_separate_without_the_flag(self):
         for profile, token in (("maintainer", "old"), ("contributor", "other")):
@@ -164,6 +176,8 @@ class DeviceFlow(unittest.TestCase):
             self.assertEqual(request.get_header("Authorization"), expected)
         if url.path == "/login/oauth/access_token":
             reply = self.grants.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
             self.access_token = reply.get("access_token")
         else:
             reply = self.responses[url.path]
@@ -172,20 +186,24 @@ class DeviceFlow(unittest.TestCase):
     def login(self, reset=False):
         return self.app.authorize(CLIENT, "acme/tools", "openshell", reset)
 
+    @patch("time.time", return_value=1800000000)
     @patch("time.sleep")
-    def test_device_login_and_refresh(self, sleep):
+    def test_device_login_and_refresh(self, sleep, clock):
         self.grants = [{"error": "authorization_pending"}, {"error": "slow_down", "interval": 10}, TOKEN]
-        self.assertEqual(self.login(), (42, "maintainer", "ghu_fixture"))
+        self.assertEqual(self.login(), (42, "maintainer", 1800028800, "ghu_fixture"))
+        self.assertIn("expires at", self.err.getvalue())
+        self.assertIn("--no-attach", self.err.getvalue())
         self.assertEqual([call.args[0] for call in sleep.call_args_list], [5, 5, 10])
         self.assertIn("ABCD-EFGH", self.err.getvalue())
         polls = [form for path, form in self.requests if path == "/login/oauth/access_token"]
         self.assertEqual(len(polls), 3)
         for form in polls:
-            self.assertEqual(form["repository_id"], ["42"])
+            self.assertNotIn("repository_id", form)
             self.assertEqual(form["device_code"], ["private-device-code"])
         self.grants = [dict(TOKEN, access_token="ghu_second", refresh_token="ghr_second")]
         self.requests.clear()
-        self.assertEqual(self.login(), (42, "maintainer", "ghu_second"))
+        clock.return_value += 3600
+        self.assertEqual(self.login(), (42, "maintainer", 1800032400, "ghu_second"))
         self.assertEqual(self.requests[1][1], {"grant_type": ["refresh_token"], "client_id": [CLIENT],
                                               "refresh_token": ["ghr_fixture"]})
         self.assertIn("/user/installations/13/repositories", [path for path, _ in self.requests])
@@ -195,6 +213,58 @@ class DeviceFlow(unittest.TestCase):
         self.assertEqual(files[0].read_text().strip(), "ghr_second")
         for secret in ("private-device-code", "ghu_", "ghr_"):
             self.assertNotIn(secret, self.err.getvalue())
+
+    @patch("time.sleep")
+    def test_dropped_poll_keeps_the_same_device_code(self, sleep):
+        self.grants = [TimeoutError(), TOKEN]
+        self.login()
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(self.err.getvalue().count("ABCD-EFGH"), 1)
+
+    @patch("time.sleep")
+    def test_installation_selects_public_repositories_including_the_default(self, _):
+        selection = self.responses["/user/installations/13/repositories"]
+        extra = dict(REPO, id=43, full_name="acme/policies")
+        selection.update(total_count=2, repositories=[extra, REPO])
+        self.login()
+        self.assertIn("Selected repositories: Acme/Tools, acme/policies", self.err.getvalue())
+        self.grants = [dict(TOKEN, refresh_token="ghr_rotated")]
+        selection["repositories"][0] = dict(extra, private=True, visibility="private")
+        with self.assertRaises(self.app.AuthError):
+            self.login()
+        self.assertEqual(next(p for p in self.state.rglob("*") if p.is_file()).read_text(), "ghr_fixture")
+
+    @patch("time.sleep")
+    def test_checks_the_entire_selection_on_login_and_refresh(self, _):
+        selection = self.responses["/user/installations/13/repositories"]
+        repos = [dict(REPO, id=i, full_name=f"Acme/Repo{i}") for i in range(30)]
+        selection.update(total_count=30, repositories=[*repos[:29], REPO])
+        self.login()
+        self.grants = [TOKEN, TOKEN]
+        selection.update(total_count=31)
+        with self.assertRaises(self.app.AuthError):  # one entry hidden on the next page
+            self.login()
+        selection.update(repositories=[*repos, REPO])
+        with self.assertRaises(self.app.AuthError):
+            self.login()
+
+    @patch("time.sleep")
+    def test_rejects_unsafe_or_incomplete_selections_even_with_a_public_default(self, _):
+        selection = self.responses["/user/installations/13/repositories"]
+        extra = dict(REPO, id=43, full_name="Acme/Policies")
+        for changes in (dict(private=True), dict(visibility="internal"), dict(visibility=None),
+                        dict(full_name="Other/Policies")):
+            with self.subTest(changes=changes):
+                self.grants = [TOKEN]
+                selection.update(total_count=2, repositories=[REPO, dict(extra, **changes)])
+                with self.assertRaises(self.app.AuthError):
+                    self.login()
+                self.assertNotIn("Policies", self.err.getvalue())
+        self.grants = [TOKEN]
+        selection.update(total_count=2, repositories=[extra, dict(REPO, full_name="Acme/Renamed")])
+        with self.assertRaises(self.app.AuthError):
+            self.login()
+        self.assertFalse(any(p.is_file() for p in self.state.rglob("*")))
 
     @patch("time.sleep")
     def test_nonpublic_target_stops_before_login(self, _):

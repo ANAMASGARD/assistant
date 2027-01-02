@@ -91,6 +91,22 @@ tick '2026-12-28 04:40' 1  # too late
 ) 7<> "$profile/.kyverno-digest-date"
 tick '2026-12-29 03:39' 2  # woke up an hour late
 ! grep -q 'gateway run' /tmp/calls
+
+# The 30-minute job must fit before expiry. Notify once, then pick up a host refresh
+# during catch-up without restarting the scheduler or sending a second digest.
+expiry() {
+  sed -i '/^GITHUB_APP_EXPIRES_AT=/d' "$profile/.env"
+  echo "GITHUB_APP_EXPIRES_AT=$(command date -d "$1 UTC" +%s)" >> "$profile/.env"
+}
+expiry '2026-12-30 03:09'
+tick '2026-12-30 02:39' 2
+tick '2026-12-30 02:42' 2
+test "$(grep -c -- 'send --to slack .*--no-attach' /tmp/calls)" = 1
+expiry '2026-12-30 10:42'
+tick '2026-12-30 02:43' 3
+tick '2026-12-30 02:44' 3
+tick '2026-12-31 02:39' 3  # expired overnight
+test "$(grep -c -- 'send --to slack .*--no-attach' /tmp/calls)" = 2
 EOF
 
 echo "== the organisation pack"

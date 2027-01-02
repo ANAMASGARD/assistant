@@ -25,7 +25,7 @@
 #                  Your cloned repositories and their unpushed work always come along.
 #   --no-attach    set everything up but do not open the chat
 #   --reset        forget the stored GitHub token and ask for it again
-#   --github-app CLIENT_ID  sign in for one public repository (maintainer, needs python3 and an installed GitHub App)
+#   --github-app CLIENT_ID  sign in for the app's selected public repositories (maintainer, needs python3)
 #   --push-to-fork let the assistant push branches to your own fork of ASSISTANT_REPO (set ASSISTANT_PUSH_REPOS
 #                  for others) and, as a maintainer, to the repository you manage, and nowhere else. Never force, never
 #                  to main. A second credential, kept in OpenShell, asked once.
@@ -479,15 +479,24 @@ ready_row Sandbox "$SANDBOX ($KIND)"
 # The Slack digest, if it is on: attach the token to a sandbox that was made without it, store where and when (kept
 # across --upgrade), and make sure the scheduler is running with the token.
 if [ "$KIND" = maintainer ] && openshell provider get "$SLACK_PROVIDER" >/dev/null 2>&1; then
+  if [ -n "$APP_CLIENT_ID" ]; then
+    # The scheduler needs only the deadline. Refresh credentials stay on the host.
+    sandbox_env_set "GITHUB_APP_EXPIRES_AT=$APP_EXPIRES_AT" \
+      || { fail "could not update the GitHub App expiry for the Slack digest"; exit 1; }
+  fi
   openshell sandbox provider list "$SANDBOX" 2>/dev/null | awk -v p="$SLACK_PROVIDER" '$1==p{f=1} END{exit !f}' \
-    || openshell sandbox provider attach "$SANDBOX" "$SLACK_PROVIDER" >/dev/null 2>&1
+    || openshell sandbox provider attach "$SANDBOX" "$SLACK_PROVIDER" --wait >/dev/null 2>&1 \
+    || { fail "could not attach the Slack provider for the digest"; exit 1; }
   if [ "$DIGEST" = 1 ]; then
     sandbox_env_set "SLACK_HOME_CHANNEL=$SLACK_CHANNEL" "SLACK_DIGEST_TIME=$SLACK_TIME" "SLACK_DIGEST_TZ=$SLACK_TZ" \
       && pass "digest on weekdays at $SLACK_TIME ($SLACK_TZ), to $SLACK_CHANNEL"
   fi
   DIGEST_AT="$(instance_exec sh -c "sed -n 's/^SLACK_DIGEST_TIME=//p' /opt/hermes-home/.hermes/profiles/$HERMES_PROFILE/.env" 2>/dev/null)"
   DIGEST_TZ="$(instance_exec sh -c "sed -n 's/^SLACK_DIGEST_TZ=//p' /opt/hermes-home/.hermes/profiles/$HERMES_PROFILE/.env" 2>/dev/null)"
-  [ -n "$DIGEST_AT" ] && ready_row Digest "weekdays $DIGEST_AT ($DIGEST_TZ), in Slack"
+  if [ -n "$DIGEST_AT" ]; then
+    ready_row Digest "weekdays $DIGEST_AT ($DIGEST_TZ), in Slack"
+    [ -z "$APP_CLIENT_ID" ] || warn "GitHub App access does not refresh in the background. Relaunch with --no-attach before the digest."
+  fi
   if [ "$DIGEST" = 1 ] || ! instance_exec pgrep -x -F /tmp/kyverno-digest.pid kyverno-digest >/dev/null 2>&1; then
     instance_exec sh -c 'setsid nohup kyverno-digest --restart >> /tmp/kyverno-digest.log 2>&1 < /dev/null &' >/dev/null 2>&1
   fi

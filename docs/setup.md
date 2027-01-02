@@ -66,17 +66,20 @@ See [`docs/architecture.md`](architecture.md) for the reasoning. Keep the token 
 
 #### GitHub App sign-in
 
-A maintainer can use a GitHub App to label issues, comment and review pull requests on one public repository.
-The launcher uses the Python standard library and works without `gh`.
+One GitHub App can cover several public repositories under the same owner. For example, a Kyverno
+maintainer could review PRs in `kyverno/kyverno`, `kyverno/policies` and `kyverno/website` from one sandbox.
+The launcher needs Python 3 and works without `gh`.
 
-1. The project owner [registers a GitHub App](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
-   with **Device Flow** and expiring user tokens enabled. Webhooks can stay off.
+1. We recommend that the project organisation own the app. For Kyverno, an organisation owner or
+   authorised app manager would [register the app](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app)
+   under `kyverno` and limit installation to that account. Enable **Device Flow** and expiring user tokens.
+   Webhooks can stay off.
    Grant **Contents** read and **Issues** and **Pull requests** read and write.
    Metadata is read-only. For CI and alerts the app can also read Checks, Actions, Commit statuses, Code scanning
    alerts, Dependabot alerts and Secret scanning alerts. Leave all organisation and account permissions off.
    GitHub's MCP server can list a tool even when the app lacks permission to run it.
-2. Have the repository owner install the app with **Only select repositories** and select the one public repository.
-   Use an account with the necessary maintainer rights. The app cannot give you rights you lack.
+2. Ask an organisation owner to install it with **Only select repositories**. Choose only public repositories
+   that the sandbox should be able to manage. Select just one for single-repository access.
 3. Get the app's public **Client ID** from its owner. No client secret, private key or personal token is needed.
    Replace the example repository and client ID below. Check the app name and permissions on GitHub before approving.
 
@@ -85,14 +88,16 @@ export ASSISTANT_REPO=owner/repo
 assistant --github-app CLIENT_ID
 ```
 
-The launcher asks GitHub for a [token restricted to the repository ID](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-user-access-token-for-a-github-app#using-the-device-flow-to-generate-a-user-access-token).
-GitHub can ignore that parameter. The launcher checks that the token shows exactly one active installation
-with only the named public repository and the expected installation permissions. It stops if any check fails.
+**Check the list printed at sign-in.** `ASSISTANT_REPO` sets the default for the dashboard and digest.
+The sandbox can write issues and PRs across the entire selection wherever you have permission.
+The launcher verifies one active installation, its permissions and the [repositories accessible to your token](https://docs.github.com/en/rest/apps/installations#list-repositories-accessible-to-the-user-access-token)
+on every launch. The list must fit in one page (1–30 repositories), include the default and contain only
+public repositories under the same owner. Keep the installation public-only and relaunch after any change.
 Public information elsewhere on GitHub remains readable. [Merging requires Contents write](https://docs.github.com/en/rest/pulls/pulls#merge-a-pull-request),
 which the launcher refuses.
 
 Use the same command each time. The app has a separate sandbox (`assistant-app`, or `assistant-app-docker` with
-`--no-openshell`). Each runtime asks you to sign in separately the first time. Use `--name` for another repository.
+`--no-openshell`). Each runtime asks you to sign in separately the first time. Use `--name` for a different default.
 The launcher skips the first-run setup that uses `gh` and refuses `--push-to-fork`, which would introduce
 another GitHub credential.
 
@@ -101,9 +106,14 @@ and checks access again. The launcher keeps only the refresh token on the host i
 `${XDG_CONFIG_HOME:-~/.config}/assistant/github-app/` (mode 600). OpenShell holds the access token. Plain Docker
 receives the access token in memory. Use `--reset` with `--github-app` to sign in again.
 
-Access tokens normally last eight hours. There is no background refresh. For a long-running OpenShell sandbox,
-rerun the same command with `--no-attach` before expiry, including before an unattended digest. Reopen a running
-plain Docker chat after refreshing so it picks up the new token.
+**Scheduled work requires a manual refresh.** Access normally lasts eight hours. The launcher shows the
+expiry time in UTC. There is no background refresh, so unattended jobs that span token expiry are unsupported.
+Rerun your launch command with `--no-attach` to refresh. Reopen a running plain Docker chat to pick up the new token.
+
+When the OpenShell Slack digest is due, it needs more than 30 minutes of access for a full run. If the token
+has expired or is too close to expiry, the scheduler sends one reminder to the configured Slack destination
+and waits. Refresh within two hours of the scheduled time on the same day and it can still deliver that digest.
+Otherwise it waits for the next scheduled day. Only the expiry time is shared with the scheduler.
 
 ### 2. Install, sign in, pick a model
 

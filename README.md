@@ -112,7 +112,7 @@ One image holds both. Each has its own sandbox, its own GitHub token and its own
 | It does | Builds your PR queue, triages issues and Discussions, drafts reviews and follow-ups, proposes a merge order | Finds issues worth doing, explains the code and what earlier PRs decided, helps prepare PRs, explains review feedback |
 | Writes to GitHub | Labels, comments, reviews and branch updates with your token, on your request; drafted text shown first | A comment, and a pull request from your own fork, after you have seen the exact text |
 | Skills | `pr-queue`, `issue-triage`, `dependabot-queue`, `pr-actions`, `issue-actions`, `author-followup`, `discussions`, `dashboard-sync`, `repo-context` | `find-work`, `understand-code`, `make-the-change`, `review-loop`, `grow` |
-| Token | Fine-grained token, `gh` sign-in or [GitHub App](docs/setup.md#github-app-sign-in) for one public repository | Your own account's fine-grained token (read-only is enough to read), or your `gh` sign-in |
+| Token | Fine-grained token, `gh` sign-in or [GitHub App](docs/setup.md#github-app-sign-in) for selected public repositories | Your own account's fine-grained token (read-only is enough to read), or your `gh` sign-in |
 | Dashboard | Yes | No |
 | Sandbox | `assistant-maint` | `assistant-contrib` |
 
@@ -204,9 +204,11 @@ in, and it keeps your memory, chat history, sign-in and model across upgrades.
 - **Paste a fine-grained token** scoped to the **one repository**: the tighter option. The permissions it needs are
   [below](#optional-a-token-instead-of-the-gh-sign-in) (maintainer) and in [`docs/getting-started.md`](docs/getting-started.md#tokens) (contributor).
 
-Maintainers with a [GitHub App installed on one public repository](docs/setup.md#github-app-sign-in) can skip that
-menu with `assistant --github-app CLIENT_ID` or `kai run --github-app CLIENT_ID`. Enter the code in your browser.
-The launcher checks the app's access before starting a separate sandbox and refreshes the sign-in on each launch.
+Maintainers can skip that menu with [GitHub App sign-in](docs/setup.md#github-app-sign-in).
+Run `assistant --github-app CLIENT_ID` or `kai run --github-app CLIENT_ID` and enter the code in your browser.
+The launcher shows the public repositories selected for the app. The assistant can manage issues and PRs
+across that list, subject to your own permissions. Your chosen repository stays the default for the dashboard
+and Slack digest. Access normally lasts eight hours and refreshes when you relaunch.
 
 **2. GitHub Copilot (the model).** The launcher starts the same device-code login Copilot's own tools use: it prints a code,
 you approve it at github.com/login/device, and Hermes keeps the resulting token inside the sandbox's Hermes home. It is
