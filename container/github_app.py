@@ -113,6 +113,14 @@ def verify_access(token, repo, repo_id):
     return login, sorted(item["full_name"] for item in repos)
 
 
+def save_refresh_token(cache, refresh):
+    with tempfile.TemporaryDirectory(dir=cache.parent) as tmp:
+        rotated = Path(tmp) / "refresh"
+        rotated.touch(mode=0o600)
+        rotated.write_text(refresh)
+        rotated.replace(cache)
+
+
 def authorize(client_id, repo, runtime, reset):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", client_id) or runtime not in ("openshell", "docker"):
         raise AuthError("Invalid GitHub App client ID or runtime.")
@@ -134,7 +142,8 @@ def authorize(client_id, repo, runtime, reset):
             grant = None
         elif grant.get("error"):
             raise AuthError("GitHub App refresh failed. Try again or use --reset to sign in again.")
-    if grant is None:
+    rotating = grant is not None
+    if not rotating:
         grant = device_login(client_id)
     access = grant.get("access_token", "")
     refresh = grant.get("refresh_token", "")
@@ -143,12 +152,13 @@ def authorize(client_id, repo, runtime, reset):
             or not re.fullmatch(r"ghu_[A-Za-z0-9_.-]+", access) or not re.fullmatch(r"ghr_[A-Za-z0-9_.-]+", refresh)):
         raise AuthError("Expected an expiring GitHub App user token. Check the app settings.")
     expires_at = int(time.time()) + lifetime
+    # GitHub already invalidated the previous refresh token. Keep its replacement even if
+    # verification fails, but never cache a new device login until access is verified.
+    if rotating:
+        save_refresh_token(cache, refresh)
     login, repos = verify_access(access, repo, repo_id)
-    with tempfile.TemporaryDirectory(dir=directory) as tmp:
-        rotated = Path(tmp) / "refresh"
-        rotated.touch(mode=0o600)
-        rotated.write_text(refresh)
-        rotated.replace(cache)
+    if not rotating:
+        save_refresh_token(cache, refresh)
     print("  Selected repositories: " + ", ".join(repos), file=sys.stderr)
     expiry = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(expires_at))
     print(f"  GitHub App access expires at {expiry}. Relaunch with --no-attach to refresh.", file=sys.stderr)

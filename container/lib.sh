@@ -175,16 +175,20 @@ app_profile() {
 }
 
 acquire_github_app() {
+  local repo_id
   repo_from_instance
   ask_repo
   info "Signing in with the GitHub App for $REPO..."
   # Keep the access token in a pipe, out of argv and the terminal. Only the helper handles refresh tokens.
   unset PAT
-  if ! read -r APP_REPO_ID LOGIN APP_EXPIRES_AT PAT < <(python3 -I "$HERE/github_app.py" "$APP_CLIENT_ID" "$REPO" "$1" "$RESET") \
-     || [ -z "$APP_REPO_ID" ] || [ -z "$LOGIN" ] || [[ ! "$APP_EXPIRES_AT" =~ ^[0-9]+$ ]] || [ -z "$PAT" ]; then
+  if ! read -r repo_id LOGIN APP_EXPIRES_AT PAT < <(python3 -I "$HERE/github_app.py" "$APP_CLIENT_ID" "$REPO" "$1" "$RESET") \
+     || [ -z "$repo_id" ] || [ -z "$LOGIN" ] || [[ ! "$APP_EXPIRES_AT" =~ ^[0-9]+$ ]] || [ -z "$PAT" ]; then
     fail "GitHub App sign-in failed"
     exit 1
   fi
+  # Different apps can grant different permissions to the same user on the same repo.
+  # shellcheck disable=SC2034  # used by both launchers
+  APP_CREDENTIAL_ID="${APP_CLIENT_ID}_$repo_id-$LOGIN"
   pass "GitHub App verified for $REPO as $LOGIN"
 }
 

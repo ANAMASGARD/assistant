@@ -38,7 +38,7 @@ class Launcher(unittest.TestCase):
             "python3": 'test "$FAIL_LOGIN" != 1 || exit 1; echo "42 maintainer 1800000000 ghu_fixture"',
             "docker": """
 case "$*" in
-  "container inspect -f "*kyverno.github-app*) echo "${BINDING-42-maintainer}" ;;
+  "container inspect -f "*kyverno.github-app*) echo "${BINDING-Iv1.example_42-maintainer}" ;;
   "container inspect -f "*Running*) echo true ;;
   "exec "*ASSISTANT_REPO*) echo acme/tools ;;
   "exec -i "*) cat > "$HOME/injected"; echo changed ;;
@@ -46,7 +46,7 @@ esac""",
             "openshell": """
 case "$*" in
   "sandbox list") echo NAME; echo "assistant-app Ready" ;;
-  "sandbox provider list "*) echo "${BINDING-app-42-maintainer} assistant-repo-github" ;;
+  "sandbox provider list "*) echo "${BINDING-app-Iv1.example_42-maintainer} assistant-repo-github" ;;
   "sandbox provider attach "*assistant-slack*) test "$4 $5" = "assistant-app assistant-slack" && test "$6" = --wait ;;
   "provider get app-"*) test "$CREATE" != 1 ;;
   "provider get assistant-slack") test "$HAS_SLACK" = 1 ;;
@@ -93,8 +93,8 @@ esac""",
                 self.assertIn("verified for acme/tools", result.stdout)
 
     def test_openshell_uses_separate_provider_and_existing_policy(self):
-        for create, operation in (("1", "create --name app-42-maintainer --type assistant-repo-github"),
-                                  ("0", "update app-42-maintainer --wait")):
+        for create, operation in (("1", "create --name app-Iv1.example_42-maintainer --type assistant-repo-github"),
+                                  ("0", "update app-Iv1.example_42-maintainer --wait")):
             result = self.launch("--github-app", CLIENT, CREATE=create)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((self.root / "provider").read_text().strip(),
@@ -104,6 +104,15 @@ esac""",
         result = self.launch("--github-app", CLIENT, "--no-openshell", "--reset")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.root / "injected").read_text(), "REPO_GITHUB_TOKEN=ghu_fixture\nOPENAI_API_KEY=model\n")
+
+    def test_different_app_cannot_replace_credentials_for_the_same_repo_and_login(self):
+        for flags in ([], ["--no-openshell"]):
+            with self.subTest(flags=flags):
+                result = self.launch(*flags, "--github-app", "Iv1.other")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--name", result.stderr)
+                self.assertFalse((self.root / "provider").exists())
+                self.assertFalse((self.root / "injected").exists())
 
     def test_openshell_updates_an_existing_digest_without_rescheduling(self):
         result = self.launch("--github-app", CLIENT, HAS_SLACK="1")
@@ -232,7 +241,26 @@ class DeviceFlow(unittest.TestCase):
         selection["repositories"][0] = dict(extra, private=True, visibility="private")
         with self.assertRaises(self.app.AuthError):
             self.login()
-        self.assertEqual(next(p for p in self.state.rglob("*") if p.is_file()).read_text(), "ghr_fixture")
+        selection["repositories"][0] = extra
+        self.grants = [TOKEN]
+        self.login()
+        self.assertEqual([data["refresh_token"] for _, data in self.requests if "refresh_token" in data],
+                         [["ghr_fixture"], ["ghr_rotated"]])
+        self.assertEqual([p for p, _ in self.requests].count("/login/device/code"), 1)
+
+    @patch("time.sleep")
+    def test_only_valid_rotations_survive_a_failed_access_check(self, _):
+        self.login()
+        cache = next(p for p in self.state.rglob("*") if p.is_file())
+        self.grants = [dict(TOKEN, refresh_token="ghr_invalid", expires_in=0),
+                       dict(TOKEN, refresh_token="ghr_rotated")]
+        with self.assertRaises(self.app.AuthError):
+            self.login()
+        self.assertEqual(cache.read_text(), "ghr_fixture")
+        with patch.object(self.app, "verify_access", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.login()
+        self.assertEqual(cache.read_text(), "ghr_rotated")
+        self.assertEqual(cache.stat().st_mode & 0o777, 0o600)
 
     @patch("time.sleep")
     def test_checks_the_entire_selection_on_login_and_refresh(self, _):

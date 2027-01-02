@@ -191,8 +191,8 @@ LOGIN="${!LOGIN_VAR:-}"
 APP_LABEL=()
 if [ -n "$APP_CLIENT_ID" ]; then
   acquire_github_app docker
-  APP_LABEL=(--label "kyverno.github-app=$APP_REPO_ID-$LOGIN")
-  if container_exists && [ "$APP_BINDING" != "$APP_REPO_ID-$LOGIN" ]; then
+  APP_LABEL=(--label "kyverno.github-app=$APP_CREDENTIAL_ID")
+  if container_exists && [ "$APP_BINDING" != "$APP_CREDENTIAL_ID" ]; then
     fail "container '$NAME' uses different GitHub credentials. Use --name for a separate container."
     exit 1
   fi

@@ -97,7 +97,8 @@ Public information elsewhere on GitHub remains readable. [Merging requires Conte
 which the launcher refuses.
 
 Use the same command each time. The app has a separate sandbox (`assistant-app`, or `assistant-app-docker` with
-`--no-openshell`). Each runtime asks you to sign in separately the first time. Use `--name` for a different default.
+`--no-openshell`). Each runtime asks you to sign in separately the first time. Use `--name` to start a
+separate sandbox for a different app, default repository or GitHub login.
 The launcher skips the first-run setup that uses `gh` and refuses `--push-to-fork`, which would introduce
 another GitHub credential.
 

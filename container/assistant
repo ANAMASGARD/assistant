@@ -276,7 +276,7 @@ if [ -n "$APP_CLIENT_ID" ]; then
   acquire_github_app openshell
   # Use the maintainer proxy policy with a separate provider. Never overwrite a saved gh login.
   PROFILE_ID="$PROVIDER"
-  PROVIDER="app-$APP_REPO_ID-$LOGIN"
+  PROVIDER="app-$APP_CREDENTIAL_ID"
   if sandbox_listed && [ "$ATTACHED_GITHUB" != "$PROVIDER" ]; then
     fail "sandbox '$SANDBOX' has a different GitHub provider. Use --name for a separate sandbox."
     exit 1
